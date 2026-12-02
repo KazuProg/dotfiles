@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Share the main repository's Claude Code context with a worktree.
+# Run with --help for usage.
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 <worktree-path>" >&2
+  exit 1
+}
+
+cmd_help() {
+  cat << EOF
+Share the main repository's Claude Code context with a worktree.
+
+Usage: $0 <worktree-path>
+
+In the main repository of <worktree-path>, creates .share and .claude and the
+worktree directory (WORKTREE_DIR, default .w), and adds them and CLAUDE.md
+(when it exists) to .git/info/exclude. Then links .claude, .share and
+CLAUDE.md (when it exists) from the worktree to the main repository, unless
+the worktree already has something at that name.
+Running it again changes nothing. WORKTREE_DIR is read from the gw config
+file (\${XDG_CONFIG_HOME:-\$HOME/.config}/gw/config).
+EOF
+}
+
+die() {
+  echo "gw-share: $*" >&2
+  exit 1
+}
+
+ensure_excluded() {
+  local exclude_file=$1 pattern=$2 rc=0
+  if [ -f "$exclude_file" ]; then
+    grep -Fxq -- "$pattern" "$exclude_file" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$rc" -ne 1 ]; then
+      die "cannot read exclude file: $exclude_file"
+    fi
+  fi
+  mkdir -p -- "$(dirname -- "$exclude_file")"
+  if [ -s "$exclude_file" ] && [ -n "$(tail -c 1 -- "$exclude_file")" ]; then
+    printf '\n' >> "$exclude_file"
+  fi
+  printf '%s\n' "$pattern" >> "$exclude_file"
+}
+
+link_if_absent() {
+  local target=$1 link=$2
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    ln -s -- "$target" "$link"
+  fi
+}
+
+[ "$#" -eq 1 ] || usage
+case "$1" in
+  -h | --help)
+    cmd_help
+    exit 0
+    ;;
+  /*) ;;
+  *) die "worktree path must be absolute: $1" ;;
+esac
+worktree_arg=$1
+case "$worktree_arg" in
+  *[[:cntrl:]]*) die "worktree path contains a control character" ;;
+esac
+[ -d "$worktree_arg" ] || die "not a directory: $worktree_arg"
+
+worktree=$(realpath -- "$worktree_arg")
+toplevel=$(git -C "$worktree" rev-parse --show-toplevel) || die "not a git worktree: $worktree"
+[ "$(realpath -- "$toplevel")" = "$worktree" ] || die "not the top of a worktree: $worktree"
+common_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)
+main_root=$(realpath -- "$common_dir/..")
+exclude_file=$(git -C "$main_root" rev-parse --path-format=absolute --git-path info/exclude)
+
+WORKTREE_DIR=".w"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/gw/config"
+if [ -f "$config" ]; then
+  # shellcheck disable=SC1090 # the user's gw config, which gw also sources
+  . "$config"
+fi
+
+shared_dirs=(.share .claude)
+shared=("${shared_dirs[@]}")
+if [ -e "$main_root/CLAUDE.md" ]; then
+  shared+=(CLAUDE.md)
+fi
+
+for name in "${shared_dirs[@]}"; do
+  mkdir -p -- "$main_root/$name"
+done
+mkdir -p -- "$main_root/$WORKTREE_DIR"
+for name in "${shared[@]}"; do
+  ensure_excluded "$exclude_file" "/$name"
+done
+ensure_excluded "$exclude_file" "/$WORKTREE_DIR/"
+for name in "${shared[@]}"; do
+  link_if_absent "$main_root/$name" "$worktree/$name"
+done

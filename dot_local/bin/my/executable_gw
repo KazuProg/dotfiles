@@ -198,36 +198,6 @@ describe_worktree_at() {
   return 1
 }
 
-ensure_excluded() {
-  local pattern=$1
-  local exclude_file
-  exclude_file=$(git rev-parse --git-path info/exclude)
-  if [ -f "$exclude_file" ] && grep -Fxq "$pattern" "$exclude_file"; then
-    return 0
-  fi
-  mkdir -p "$(dirname "$exclude_file")"
-  if [ -f "$exclude_file" ] && [ -s "$exclude_file" ] && [ -n "$(tail -c 1 "$exclude_file")" ]; then
-    printf '\n' >> "$exclude_file"
-  fi
-  echo "$pattern" >> "$exclude_file"
-}
-
-# メインリポジトリ配下に用意する共有ディレクトリを作り、gitignore に登録する
-setup_shared_directories() {
-  mkdir -p \
-    "$MAIN_REPO_ROOT/.share" \
-    "$MAIN_REPO_ROOT/.claude" \
-    "$MAIN_REPO_ROOT/$WORKTREE_DIR"
-  ensure_excluded "/.share"
-  ensure_excluded "/.claude"
-  ensure_excluded "/$WORKTREE_DIR/"
-  if [ -e "$MAIN_REPO_ROOT/CLAUDE.md" ]; then
-    ensure_excluded "/CLAUDE.md"
-  fi
-}
-
-setup_shared_directories
-
 if [ -n "$DETACH" ]; then
   WORKTREE_PATH="$MAIN_REPO_ROOT/$WORKTREE_DIR/${COMMIT_SHA:0:12}"
   # detach では BRANCH_NAME に commit-ish が入っているため、POST_CREATE_CMD へは
@@ -268,19 +238,9 @@ if [ -z "$WORKTREE_PATH" ]; then
   exit 1
 fi
 
-# .claudeを共有する
-if [ ! -e "$WORKTREE_PATH/.claude" ]; then
-  ln -s "$MAIN_REPO_ROOT/.claude" "$WORKTREE_PATH/.claude"
-fi
-
-# .shareを共有する
-if [ ! -e "$WORKTREE_PATH/.share" ]; then
-  ln -s "$MAIN_REPO_ROOT/.share" "$WORKTREE_PATH/.share"
-fi
-
-# CLAUDE.mdを共有する (メインリポジトリに存在する場合のみ)
-if [ -e "$MAIN_REPO_ROOT/CLAUDE.md" ] && [ ! -e "$WORKTREE_PATH/CLAUDE.md" ]; then
-  ln -s "$MAIN_REPO_ROOT/CLAUDE.md" "$WORKTREE_PATH/CLAUDE.md"
+if ! "$(dirname -- "${BASH_SOURCE[0]}")/gw-share" "$WORKTREE_PATH"; then
+  echo "Error: gw-share でメインリポジトリとの共有に失敗しました: $WORKTREE_PATH" >&2
+  exit 1
 fi
 
 run_post_create_cmd() {
