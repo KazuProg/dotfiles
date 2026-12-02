@@ -83,11 +83,12 @@ fi
 
 repo_name="$(basename "$GW_MAIN_REPO_PATH")"
 branch="${GW_BRANCH_NAME:-$(basename "$GW_WORKTREE_PATH")}"
-# メインリポジトリの checkout は worktree グループの親になる
+# メインリポジトリの checkout は worktree グループの親になる。
+# worktree はそのグループ配下に並ぶため、repo 名を付けずブランチ名だけにする
 if [ "$GW_WORKTREE_PATH" = "$GW_MAIN_REPO_PATH" ]; then
   label="$repo_name"
 else
-  label="$repo_name:$branch"
+  label="$branch"
 fi
 
 focus_flag="--focus"
