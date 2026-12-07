@@ -3,7 +3,9 @@ idiomatic_version_file_enable_tools = ["python"]
 experimental = true
 
 [tools]
+fzf = "latest"
 gh = "latest"
+ghq = "latest"
 gitleaks = "latest"
 go = "latest"
 herdr = "latest"
@@ -14,6 +16,7 @@ python = "latest"
 shellcheck = "latest"
 terraform = "latest"
 tmux = "latest"
+worktrunk = "latest"
 yq = "latest"
 
 [hooks]

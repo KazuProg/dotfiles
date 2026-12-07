@@ -14,13 +14,13 @@ Share the main repository's Claude Code context with a worktree.
 
 Usage: $0 <worktree-path>
 
-In the main repository of <worktree-path>, creates .share and .claude and the
-worktree directory (WORKTREE_DIR, default .w), and adds them and CLAUDE.md
-(when it exists) to .git/info/exclude. Then links .claude, .share and
-CLAUDE.md (when it exists) from the worktree to the main repository, unless
-the worktree already has something at that name.
-Running it again changes nothing. WORKTREE_DIR is read from the gw config
-file (\${XDG_CONFIG_HOME:-\$HOME/.config}/gw/config).
+<worktree-path> is the absolute path of the top directory of a worktree.
+In the main repository of <worktree-path>, creates .share, .claude and .w
+(the directory for worktrees placed inside the repository), and adds them and
+CLAUDE.md (when it exists) to .git/info/exclude. Then links .claude, .share
+and CLAUDE.md (when it exists) from the worktree to the main repository with
+relative symlinks, unless the worktree already has something at that name.
+Running it again changes nothing.
 EOF
 }
 
@@ -45,6 +45,27 @@ ensure_excluded() {
     printf '\n' >> "$exclude_file"
   fi
   printf '%s\n' "$pattern" >> "$exclude_file"
+}
+
+# Print the path of absolute path <to> relative to absolute directory <from>.
+# Both must be free of trailing slashes and symlinks (pass realpath output).
+relative_path() {
+  local from=$1 to=$2 up="" rest
+  local common=$from
+  while [ "$common" != "/" ] && [ "$to" != "$common" ] && [ "${to#"$common"/}" = "$to" ]; do
+    common=$(dirname -- "$common")
+    up="../$up"
+  done
+  if [ "$to" = "$common" ]; then
+    rest=""
+  elif [ "$common" = "/" ]; then
+    rest=${to#/}
+  else
+    rest=${to#"$common"/}
+  fi
+  rest="$up$rest"
+  rest=${rest%/}
+  printf '%s\n' "${rest:-.}"
 }
 
 link_if_absent() {
@@ -77,11 +98,6 @@ main_root=$(realpath -- "$common_dir/..")
 exclude_file=$(git -C "$main_root" rev-parse --path-format=absolute --git-path info/exclude)
 
 WORKTREE_DIR=".w"
-config="${XDG_CONFIG_HOME:-$HOME/.config}/gw/config"
-if [ -f "$config" ]; then
-  # shellcheck disable=SC1090 # the user's gw config, which gw also sources
-  . "$config"
-fi
 
 shared_dirs=(.share .claude)
 shared=("${shared_dirs[@]}")
@@ -97,6 +113,10 @@ for name in "${shared[@]}"; do
   ensure_excluded "$exclude_file" "/$name"
 done
 ensure_excluded "$exclude_file" "/$WORKTREE_DIR/"
+# Relative targets keep the links valid when the main repository and its
+# worktrees are moved together (git records worktrees relatively as well when
+# worktree.useRelativePaths is set)
+main_from_worktree=$(relative_path "$worktree" "$main_root")
 for name in "${shared[@]}"; do
-  link_if_absent "$main_root/$name" "$worktree/$name"
+  link_if_absent "$main_from_worktree/$name" "$worktree/$name"
 done

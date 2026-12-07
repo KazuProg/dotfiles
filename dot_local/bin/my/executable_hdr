@@ -125,7 +125,7 @@ if git rev-parse --show-toplevel > /dev/null 2>&1; then
   # linked worktree は git-dir が .git/worktrees/<name> を指す。
   # worktree の session はメインリポジトリ側に属するため、ここでは開かせない
   if [ "$GIT_DIR_ABS" != "$GIT_COMMON_DIR_ABS" ]; then
-    echo "hdr: cannot start from a linked worktree; run hdr in the main repository and open worktrees with gw" >&2
+    echo "hdr: cannot start from a linked worktree; run hdr in the main repository and open worktrees with wt switch" >&2
     exit 1
   fi
   PROJECT_ROOT=$(git rev-parse --show-toplevel)

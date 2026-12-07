@@ -1,0 +1,13 @@
+# worktrunk user config. Worktree paths use worktrunk's default template.
+
+# Share the main repository's Claude Code context with a new worktree before
+# anything runs in it
+[pre-start]
+share = "\"$HOME/.local/bin/my/gw-share\" {{ worktree_path }}"
+
+# Open the worktree as a herdr workspace on every switch, except to the primary
+# worktree (wt also switches there after removing the current worktree). When
+# switching to an existing worktree, base is the branch of the worktree wt was
+# run from (both measured with worktrunk 0.83.0).
+[post-switch]
+herdr = "{% if worktree_path != primary_worktree_path %}\"$HOME/.local/bin/my/herdr-worktree\" {% if base %}--base {{ base }} {% endif %}{{ worktree_path }}{% endif %}"

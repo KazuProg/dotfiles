@@ -33,3 +33,8 @@ apply = ["source"]
 
 [plugins.compinit]
 inline = "autoload -Uz compinit && compinit"
+
+# After compinit: the generated code registers wt's completion only when compdef exists
+# (measured with worktrunk 0.83.0)
+[plugins.worktrunk]
+inline = 'if (( $+commands[wt] )); then eval "$(wt config shell init zsh)"; fi'

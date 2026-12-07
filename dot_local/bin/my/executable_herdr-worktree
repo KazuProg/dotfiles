@@ -1,49 +1,90 @@
 #!/usr/bin/env bash
-# gw の POST_CREATE_CMD 用: 作成した worktree を herdr workspace として追加する
+# worktree を herdr workspace として開き、claude と hunk のペインを用意する
 # - session 名 = メインリポジトリのディレクトリ名
 #   (英数字と ._- 以外は - に置換し、連続する - は 1 つに畳む)
-#   例外: herdr セッション内から呼ばれた場合は、そのセッションの名前をそのまま使う
+#   例外: HERDR_SOCKET_PATH が設定されている場合は、その socket の session 名をそのまま使う
 # - session が未起動なら headless server として自動起動
-# - 同じ worktree が既に開かれていれば再利用し、claude が起動しているペインを探す
-#   (見つからなければ root pane で claude を起動し直す)
-#
-# gw から渡される環境変数:
-#   GW_WORKTREE_PATH    worktree の絶対パス (必須)
-#   GW_MAIN_REPO_PATH   メインリポジトリの絶対パス (必須)
-#   GW_BRANCH_NAME      ブランチ名 (--detach 時は空)
-#   GW_START_POINT_SHA  差分の起点コミット SHA (空の場合がある)
-#   GW_TARGET_FILE      -f 指定時のファイル絶対パス
-#   GW_POST_SCRIPT_ARGS gw -p/--post-script-args で渡された、スペース区切りのトークン列
-#                         skip         ... herdr 連携を一切行わず即終了する
-#                         no-focus     ... workspace の作成/再利用時に画面を奪わない
-#                         format=json  ... 結果を JSON で stdout に出力する
-#                         hdr-gw-child ... 起動する claude に HDR_GW_CHILD=1 を付与する
 set -euo pipefail
+
+usage() {
+  cat << 'EOF'
+Usage: herdr-worktree [--no-focus] [--json] [--hdr-gw-child] [--base <ref>] <worktree-path>
+
+Opens <worktree-path> as a herdr workspace, starting claude in it and
+`hunk diff` in a pane next to it. When the workspace is already open, it is
+reused: claude is started again only if no pane reports claude as its agent,
+and the hunk pane is left as is (--base has no effect then).
+
+Options:
+  --no-focus      Do not switch the screen to the workspace
+  --json          Print {workspace_id, claude_pane_id, reused} as JSON on
+                  stdout, plus hunk_pane_id when a hunk pane was opened
+  --hdr-gw-child  Start claude with HDR_GW_CHILD=1. When the workspace is
+                  reused and the pane to use is $HERDR_PANE_ID, exit 1
+                  without sending anything
+  --base <ref>    Show `hunk diff <ref>` instead of `hunk diff`. A ref with
+                  characters outside [A-Za-z0-9._/-], a leading non-alphanumeric
+                  or '..' is ignored with a warning
+EOF
+}
 
 no_focus=""
 format_json=""
 hdr_gw_child=""
-# shellcheck disable=SC2086 # 意図的な word splitting でスペース区切りトークンへ分割する
-for token in ${GW_POST_SCRIPT_ARGS:-}; do
-  case "$token" in
-    skip)
+base_ref=""
+worktree_arg=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-focus)
+      no_focus=1
+      shift
+      ;;
+    --json)
+      format_json=1
+      shift
+      ;;
+    --hdr-gw-child)
+      hdr_gw_child=1
+      shift
+      ;;
+    --base)
+      [ "$#" -ge 2 ] || {
+        echo "herdr-worktree: --base requires a ref" >&2
+        exit 1
+      }
+      base_ref=$2
+      shift 2
+      ;;
+    -h | --help)
+      usage
       exit 0
       ;;
-    no-focus)
-      no_focus=1
-      ;;
-    format=json)
-      format_json=1
-      ;;
-    hdr-gw-child)
-      hdr_gw_child=1
+    -*)
+      echo "herdr-worktree: unknown option: $1" >&2
+      exit 1
       ;;
     *)
-      echo "post-create: unknown GW_POST_SCRIPT_ARGS token: $token" >&2
-      exit 1
+      [ -z "$worktree_arg" ] || {
+        echo "herdr-worktree: too many arguments: $1" >&2
+        exit 1
+      }
+      worktree_arg=$1
+      shift
       ;;
   esac
 done
+
+[ -n "$worktree_arg" ] || {
+  usage >&2
+  exit 1
+}
+
+# ref は hunk ペインのシェルに打ち込むため、安全な文字だけの ref に限って使う。
+# それ以外は捨て、workspace は開く
+if [ -n "$base_ref" ] && { ! [[ "$base_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$base_ref" == *..* ]]; }; then
+  echo "herdr-worktree: ignoring --base that cannot be typed into the pane safely: $base_ref" >&2
+  base_ref=""
+fi
 
 claude_launch_cmd="claude"
 if [ -n "$hdr_gw_child" ]; then
@@ -51,17 +92,14 @@ if [ -n "$hdr_gw_child" ]; then
 fi
 
 command -v herdr > /dev/null || {
-  echo "post-create: herdr command not found in PATH" >&2
+  echo "herdr-worktree: herdr command not found in PATH" >&2
   exit 1
 }
 
 command -v jq > /dev/null || {
-  echo "post-create: jq command not found in PATH" >&2
+  echo "herdr-worktree: jq command not found in PATH" >&2
   exit 1
 }
-
-: "${GW_WORKTREE_PATH:?GW_WORKTREE_PATH is required}"
-: "${GW_MAIN_REPO_PATH:?GW_MAIN_REPO_PATH is required}"
 
 # $HOME 完全一致か、直後が `/` の場合だけ短縮する
 # (境界を見ない前方一致だと /Users/<name>foo が ~foo になる)
@@ -74,18 +112,33 @@ tildify() {
   esac
 }
 
-# GW_WORKTREE_PATH がディレクトリでないと herdr 側で落ちる (不在なら worktree_not_found)。
+case "$worktree_arg" in
+  *[[:cntrl:]]*)
+    echo "herdr-worktree: worktree path contains a control character" >&2
+    exit 1
+    ;;
+esac
+# ディレクトリでないと herdr 側で落ちる (不在なら worktree_not_found)。
 # 原因が分かる形で先に止める
-if [ ! -d "$GW_WORKTREE_PATH" ]; then
-  echo "post-create: GW_WORKTREE_PATH is not a directory: $(tildify "$GW_WORKTREE_PATH")" >&2
+if [ ! -d "$worktree_arg" ]; then
+  echo "herdr-worktree: not a directory: $(tildify "$worktree_arg")" >&2
   exit 1
 fi
+worktree_path=$(realpath -- "$worktree_arg")
+common_dir=$(git -C "$worktree_path" rev-parse --path-format=absolute --git-common-dir) || {
+  echo "herdr-worktree: not a git worktree: $(tildify "$worktree_path")" >&2
+  exit 1
+}
+main_repo_path=$(realpath -- "$common_dir/..")
 
-repo_name="$(basename "$GW_MAIN_REPO_PATH")"
-branch="${GW_BRANCH_NAME:-$(basename "$GW_WORKTREE_PATH")}"
+repo_name="$(basename "$main_repo_path")"
+branch=$(git -C "$worktree_path" branch --show-current)
+# detached HEAD ではディレクトリ名から取る。wt の置き場 <repo>.<branch> の repo 名を外す
+worktree_dir=$(basename "$worktree_path")
+branch="${branch:-${worktree_dir#"$repo_name".}}"
 # メインリポジトリの checkout は worktree グループの親になる。
 # worktree はそのグループ配下に並ぶため、repo 名を付けずブランチ名だけにする
-if [ "$GW_WORKTREE_PATH" = "$GW_MAIN_REPO_PATH" ]; then
+if [ "$worktree_path" = "$main_repo_path" ]; then
   label="$repo_name"
 else
   label="$branch"
@@ -96,7 +149,7 @@ if [ -n "$no_focus" ]; then
   focus_flag="--no-focus"
 fi
 
-# herdr セッション内なら現在の session を、そうでなければ repo 名の session を対象にする
+# HERDR_SOCKET_PATH があればその socket の session を、無ければ repo 名の session を対象にする
 if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
   # socket path から session 名を導出
   #   ~/.config/herdr/herdr.sock                  → default
@@ -132,7 +185,7 @@ if [ "$running" != "true" ]; then
     sleep 0.1
   done
   if [ -z "$server_ready" ]; then
-    echo "post-create: herdr server (session=$session) failed to start" >&2
+    echo "herdr-worktree: herdr server (session=$session) failed to start" >&2
     exit 1
   fi
 fi
@@ -157,33 +210,33 @@ hunk_pane=""
 # workspace と同じグループとしてサイドバーに並ぶ (--cwd はメインリポジトリを指す)。
 # 既存があれば already_open として同じ workspace が返る
 if ! ws_json=$(herdr --session "$session" worktree open \
-  --cwd "$GW_MAIN_REPO_PATH" \
-  --path "$GW_WORKTREE_PATH" \
+  --cwd "$main_repo_path" \
+  --path "$worktree_path" \
   --label "$label" \
   "$focus_flag"); then
-  echo "post-create: herdr worktree open failed (label: $label, path: $(tildify "$GW_WORKTREE_PATH"))" >&2
+  echo "herdr-worktree: herdr worktree open failed (label: $label, path: $(tildify "$worktree_path"))" >&2
   exit 1
 fi
 ws_id=$(echo "$ws_json" | jq -r '.result.workspace.workspace_id // empty')
 # root_pane は already_open の真偽によらず返り、同じ応答の tab の root pane を指す
 root_pane=$(echo "$ws_json" | jq -r '.result.root_pane.pane_id // empty')
 if [ -z "$ws_id" ] || [ -z "$root_pane" ]; then
-  echo "post-create: herdr worktree open returned no workspace/root pane (label: $label, path: $(tildify "$GW_WORKTREE_PATH"))" >&2
+  echo "herdr-worktree: herdr worktree open returned no workspace/root pane (label: $label, path: $(tildify "$worktree_path"))" >&2
   exit 1
 fi
 reused=$(echo "$ws_json" | jq -r '.result.already_open // false')
 if [ "$reused" != "true" ] && [ "$reused" != "false" ]; then
-  echo "post-create: herdr worktree open returned a non-boolean already_open: $reused (label: $label, path: $(tildify "$GW_WORKTREE_PATH"))" >&2
+  echo "herdr-worktree: herdr worktree open returned a non-boolean already_open: $reused (label: $label, path: $(tildify "$worktree_path"))" >&2
   exit 1
 fi
 
 if [ "$reused" = "true" ]; then
   claude_pane=$(find_claude_pane "$ws_id")
-  # 子セッション起動目的の呼び出しで呼び出し元自身のペインが解決されると、
-  # そのペインへ claude 起動コマンドが送られ、呼び出し元が自分自身に依頼を送ることになる。
-  # どちらの送出よりも前で止める
+  # 子セッション起動目的の呼び出しで、解決されたペインが呼び出し元自身だと、
+  # 呼び出し元が自分自身に依頼を送ることになる (claude 起動コマンドの送出を含む)。
+  # 送出の前に止める
   if [ -n "$hdr_gw_child" ] && [ "${claude_pane:-$root_pane}" = "${HERDR_PANE_ID:-}" ]; then
-    echo "post-create: resolved pane is the caller's own pane (claude pane: ${claude_pane:-none}, root pane: $root_pane, label: $label, path: $(tildify "$GW_WORKTREE_PATH"))" >&2
+    echo "herdr-worktree: resolved pane is the caller's own pane (claude pane: ${claude_pane:-none}, root pane: $root_pane, label: $label, path: $(tildify "$worktree_path"))" >&2
     exit 1
   fi
   if [ -z "$claude_pane" ]; then
@@ -198,14 +251,14 @@ else
   # hunk ペインは無くても以降の処理は成立するため、分割失敗では止めない
   if split_json=$(herdr --session "$session" pane split "$claude_pane" \
     --direction right \
-    --cwd "$GW_WORKTREE_PATH" \
+    --cwd "$worktree_path" \
     --no-focus); then
     hunk_pane=$(echo "$split_json" | jq -r '.result.pane.pane_id // empty')
   fi
 
   send_line "$claude_pane" "$claude_launch_cmd"
   if [ -n "$hunk_pane" ]; then
-    send_line "$hunk_pane" "hunk diff${GW_START_POINT_SHA:+ $GW_START_POINT_SHA}"
+    send_line "$hunk_pane" "hunk diff${base_ref:+ $base_ref}"
   fi
 fi
 
