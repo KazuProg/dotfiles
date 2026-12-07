@@ -4,6 +4,7 @@ experimental = true
 
 [tools]
 gh = "latest"
+gitleaks = "latest"
 go = "latest"
 herdr = "latest"
 hunk = "latest"
